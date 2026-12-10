@@ -1,0 +1,94 @@
+name: event-platform
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+    ports:
+      - "5432:5432"
+    volumes:
+      - ./db/init.sql:/docker-entrypoint-initdb.d/01-init.sql:ro
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  rabbitmq:
+    image: rabbitmq:3.13-management-alpine
+    ports:
+      - "5672:5672"
+      - "15672:15672"   # consola: http://localhost:15672 (guest/guest)
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  mailpit:
+    image: axllent/mailpit:latest
+    ports:
+      - "1025:1025"     # SMTP
+      - "8025:8025"     # bandeja web: http://localhost:8025
+
+  api-event:
+    build:
+      context: ./src
+      dockerfile: EventService/EventService.Api/Dockerfile
+    environment:
+      ASPNETCORE_ENVIRONMENT: Development
+      ConnectionStrings__EventsDb: Host=postgres;Port=5432;Database=eventsdb;Username=events_app;Password=events_app_pwd
+      ConnectionStrings__Redis: redis:6379,abortConnect=false,connectTimeout=2000,syncTimeout=1000
+      RabbitMq__Host: rabbitmq
+      Cors__AllowedOrigins__0: http://localhost:5173
+    ports:
+      - "5001:8080"     # Swagger: http://localhost:5001/swagger
+    depends_on:
+      postgres: { condition: service_healthy }
+      rabbitmq: { condition: service_healthy }
+      redis: { condition: service_healthy }
+    restart: on-failure
+
+  api-notifications:
+    build:
+      context: ./src
+      dockerfile: NotificationService/NotificationService.Api/Dockerfile
+    environment:
+      ASPNETCORE_ENVIRONMENT: Development
+      ConnectionStrings__NotificationsDb: Host=postgres;Port=5432;Database=notificationsdb;Username=notifications_app;Password=notifications_app_pwd
+      RabbitMq__Host: rabbitmq
+      Smtp__Host: mailpit
+      Smtp__Port: "1025"
+    ports:
+      - "5002:8080"
+    depends_on:
+      postgres: { condition: service_healthy }
+      rabbitmq: { condition: service_healthy }
+      mailpit: { condition: service_started }
+    restart: on-failure
+
+  frontend:
+    build:
+      context: ./frontend
+      args:
+        VITE_API_URL: http://localhost:5001
+    ports:
+      - "5173:80"       # http://localhost:5173
+    depends_on:
+      - api-event
+
+volumes:
+  pgdata:
